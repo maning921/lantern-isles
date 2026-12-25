@@ -1,20 +1,23 @@
-// Lantern Isles: the hand-in program. It copies game/ and screenshots/ from
-// this repository into the output directory and writes dossier.json there,
-// using buildDossier from the kit's vendor/makefun-game.ts. It runs on
-// Node 22, standard library only, with no network and no install step.
+// Lantern Isles: copy game/ and screenshots/ into the output directory and
+// write the make.fun dossier (dossier.json) for the entry.
 //
-// Outside the grader, MAKEFUN_OUTPUT_DIR stands in for /output; the grader
-// itself sets /output. The program runs twice and both runs write the same
-// bytes: every copy is a plain file copy in a fixed order, and the dossier
-// is built from the copied files alone.
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+// Usage: node main.ts
+//   MAKEFUN_OUTPUT_DIR may name the output directory; it defaults to /output.
+// Node standard library only; no network, no install step.
+
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { buildDossier } from './vendor/makefun-game.ts';
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)));
-const outputDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+// The repository root: the directory this file sits in.
+const repoRoot = dirname(fileURLToPath(import.meta.url));
 
+// The output directory: the scorer's /output, or MAKEFUN_OUTPUT_DIR when set.
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// The dossier caps from the bounty's gate.
 const CAPS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -23,24 +26,40 @@ const CAPS = {
   game_path_max_bytes: 1000,
 };
 
-function fail(message: string): never {
-  throw new Error(`main.ts: ${message}`);
+function mustBeDirectory(path: string, what: string): void {
+  if (!existsSync(path) || !statSync(path).isDirectory()) {
+    throw new Error(`${what}: no such directory under ${repoRoot}`);
+  }
 }
 
-const gameDir = join(repoRoot, 'game');
-const shotsDir = join(repoRoot, 'screenshots');
-if (!existsSync(gameDir)) fail('no game/ directory in the repository');
-if (!existsSync(shotsDir)) fail('no screenshots/ directory in the repository');
+// The entry must hold game/ and screenshots/.
+mustBeDirectory(join(repoRoot, 'game'), 'game/');
+mustBeDirectory(join(repoRoot, 'screenshots'), 'screenshots/');
 
-// Start from an empty output directory, so a stale file can never leak in.
-rmSync(outputDir, { recursive: true, force: true });
+// Make sure the output directory exists, then clear what is inside it.
+// Only the entries inside are removed: /output itself is a root-owned
+// mount point, so deleting, renaming or re-permissioning the directory
+// itself is not allowed (it fails with EACCES when run as uid 65534 on a
+// read-only filesystem). It starts empty anyway, so clearing its entries
+// is all that is ever needed.
 mkdirSync(outputDir, { recursive: true });
+for (const entry of readdirSync(outputDir)) {
+  rmSync(join(outputDir, entry), { recursive: true, force: true });
+}
 
-// Copy game/ and screenshots/ whole, in a fixed order.
-cpSync(gameDir, join(outputDir, 'game'), { recursive: true });
-cpSync(shotsDir, join(outputDir, 'screenshots'), { recursive: true });
+// Copy the entry in a fixed order, game/ first and screenshots/ second,
+// so the output is the same on every run.
+cpSync(join(repoRoot, 'game'), join(outputDir, 'game'), { recursive: true });
+cpSync(join(repoRoot, 'screenshots'), join(outputDir, 'screenshots'), { recursive: true });
 
-// The dossier is built from the copied files, so it always matches them.
+// Build the dossier from what was just copied and write it out.
 const dossier = buildDossier(outputDir, CAPS);
-writeFileSync(join(outputDir, 'dossier.json'), dossier);
-console.log(`wrote ${join(outputDir, 'dossier.json')} (${dossier.length} bytes)`);
+const dossierPath = join(outputDir, 'dossier.json');
+writeFileSync(dossierPath, dossier);
+// writeFileSync's mode is 0666 & ~umask, and the scorer's umask is unknown
+// (under umask 0007 the file would come out 0660, unreadable by other
+// users). Every file must be readable by anyone when the program exits,
+// so set the mode explicitly; changing a file inside /output is allowed.
+chmodSync(dossierPath, 0o644);
+
+console.log(`Wrote ${dossierPath} (${dossier.length} bytes)`);
